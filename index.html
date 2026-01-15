@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>P2P Mouse Sharing</title>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #1a1a2e;
+      color: #eee;
+      min-height: 100vh;
+      overflow: hidden;
+    }
+
+    .controls {
+      position: fixed;
+      top: 20px;
+      left: 20px;
+      background: #16213e;
+      padding: 20px;
+      border-radius: 12px;
+      z-index: 100;
+      box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+      max-width: 320px;
+    }
+
+    .controls h1 {
+      margin: 0 0 15px 0;
+      font-size: 1.2rem;
+      color: #e94560;
+    }
+
+    .field {
+      margin-bottom: 15px;
+    }
+
+    .field label {
+      display: block;
+      font-size: 0.85rem;
+      color: #888;
+      margin-bottom: 5px;
+    }
+
+    .field input {
+      width: 100%;
+      padding: 10px;
+      border: none;
+      border-radius: 6px;
+      background: #0f3460;
+      color: #fff;
+      font-size: 0.95rem;
+    }
+
+    .field input:focus {
+      outline: 2px solid #e94560;
+    }
+
+    .your-id {
+      background: #0f3460;
+      padding: 10px;
+      border-radius: 6px;
+      font-family: monospace;
+      font-size: 1.1rem;
+      color: #4ecca3;
+      cursor: pointer;
+      text-align: center;
+      transition: background 0.2s;
+    }
+
+    .your-id:hover {
+      background: #1a4a7a;
+    }
+
+    .your-id.copied {
+      background: #4ecca3;
+      color: #1a1a2e;
+    }
+
+    button {
+      width: 100%;
+      padding: 12px;
+      border: none;
+      border-radius: 6px;
+      background: #e94560;
+      color: white;
+      font-size: 1rem;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    button:hover {
+      background: #ff6b6b;
+    }
+
+    button:disabled {
+      background: #555;
+      cursor: not-allowed;
+    }
+
+    .status {
+      margin-top: 15px;
+      padding: 10px;
+      border-radius: 6px;
+      font-size: 0.85rem;
+      text-align: center;
+    }
+
+    .status.connecting {
+      background: #f39c12;
+      color: #1a1a2e;
+    }
+
+    .status.connected {
+      background: #4ecca3;
+      color: #1a1a2e;
+    }
+
+    .status.error {
+      background: #e74c3c;
+    }
+
+    /* Cursors */
+    .cursor {
+      position: fixed;
+      pointer-events: none;
+      z-index: 50;
+      transition: left 0.05s linear, top 0.05s linear;
+    }
+
+    .cursor svg {
+      width: 24px;
+      height: 24px;
+      filter: drop-shadow(2px 2px 2px rgba(0,0,0,0.5));
+    }
+
+    .cursor .label {
+      position: absolute;
+      left: 20px;
+      top: 15px;
+      background: #e94560;
+      color: white;
+      padding: 3px 8px;
+      border-radius: 4px;
+      font-size: 0.75rem;
+      white-space: nowrap;
+    }
+
+    .canvas-area {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .canvas-area p {
+      color: #444;
+      font-size: 1.2rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="controls">
+    <h1>P2P Mouse Sharing</h1>
+
+    <div class="field">
+      <label>Your ID (click to copy)</label>
+      <div class="your-id" id="yourId" onclick="copyId()">Connecting...</div>
+    </div>
+
+    <div class="field">
+      <label>Peer's ID</label>
+      <input type="text" id="peerId" placeholder="Enter peer's ID here">
+    </div>
+
+    <button id="connectBtn" onclick="connectToPeer()" disabled>Connect</button>
+
+    <div class="status" id="status" style="display: none;"></div>
+  </div>
+
+  <div class="canvas-area">
+    <p>Move your mouse around after connecting</p>
+  </div>
+
+  <!-- Remote cursor (hidden until connected) -->
+  <div class="cursor" id="remoteCursor" style="display: none;">
+    <svg viewBox="0 0 24 24" fill="#e94560">
+      <path d="M4 0l16 12.279-6.951 1.17 4.325 8.817-3.596 1.734-4.35-8.879-5.428 4.702z"/>
+    </svg>
+    <div class="label" id="remoteLabel">Peer</div>
+  </div>
+
+  <script>
+    let peer = null;
+    let conn = null;
+
+    // Initialize PeerJS
+    function init() {
+      peer = new Peer();
+
+      peer.on('open', (id) => {
+        document.getElementById('yourId').textContent = id;
+        document.getElementById('connectBtn').disabled = false;
+        console.log('My peer ID:', id);
+      });
+
+      peer.on('connection', (connection) => {
+        console.log('Incoming connection from:', connection.peer);
+        setupConnection(connection);
+      });
+
+      peer.on('error', (err) => {
+        console.error('Peer error:', err);
+        showStatus('Error: ' + err.type, 'error');
+      });
+    }
+
+    function connectToPeer() {
+      const peerId = document.getElementById('peerId').value.trim();
+      if (!peerId) {
+        showStatus('Please enter a peer ID', 'error');
+        return;
+      }
+
+      showStatus('Connecting...', 'connecting');
+      const connection = peer.connect(peerId, { reliable: true });
+      setupConnection(connection);
+    }
+
+    function setupConnection(connection) {
+      conn = connection;
+
+      conn.on('open', () => {
+        console.log('Connection established!');
+        showStatus('Connected to ' + conn.peer.slice(0, 8) + '...', 'connected');
+        document.getElementById('remoteCursor').style.display = 'block';
+        document.getElementById('remoteLabel').textContent = conn.peer.slice(0, 8);
+        startSendingMouse();
+      });
+
+      conn.on('data', (data) => {
+        if (data.type === 'mouse') {
+          updateRemoteCursor(data.x, data.y);
+        }
+      });
+
+      conn.on('close', () => {
+        showStatus('Connection closed', 'error');
+        document.getElementById('remoteCursor').style.display = 'none';
+        conn = null;
+      });
+
+      conn.on('error', (err) => {
+        console.error('Connection error:', err);
+        showStatus('Connection error', 'error');
+      });
+    }
+
+    function startSendingMouse() {
+      document.addEventListener('mousemove', (e) => {
+        if (conn && conn.open) {
+          conn.send({
+            type: 'mouse',
+            x: e.clientX,
+            y: e.clientY
+          });
+        }
+      });
+    }
+
+    function updateRemoteCursor(x, y) {
+      const cursor = document.getElementById('remoteCursor');
+      cursor.style.left = x + 'px';
+      cursor.style.top = y + 'px';
+    }
+
+    function copyId() {
+      const id = document.getElementById('yourId').textContent;
+      if (id && id !== 'Connecting...') {
+        navigator.clipboard.writeText(id);
+        const el = document.getElementById('yourId');
+        el.classList.add('copied');
+        el.textContent = 'Copied!';
+        setTimeout(() => {
+          el.classList.remove('copied');
+          el.textContent = id;
+        }, 1000);
+      }
+    }
+
+    function showStatus(message, type) {
+      const status = document.getElementById('status');
+      status.textContent = message;
+      status.className = 'status ' + type;
+      status.style.display = 'block';
+    }
+
+    // Start
+    init();
+  </script>
+</body>
+</html>
